@@ -179,6 +179,40 @@ module asic_top
   logic                            patch_mem_req_we;
   logic [255:0]                    patch_mem_req_wdata;
 
+  // Dolt Git RAM Rollback Restore Signals
+  logic                            ram_restore_val;
+  logic                            ram_restore_rdy;
+  logic [GDDR7_ADDR_WIDTH-1:0]     ram_restore_addr;
+  logic [31:0]                     ram_restore_weight;
+
+  // Muxed Physical RAM Write Port (Live Patch vs Git Rollback Restore)
+  logic                            effective_ram_patch_val;
+  logic                            effective_ram_patch_rdy;
+  logic [GDDR7_ADDR_WIDTH-1:0]     effective_ram_patch_addr;
+  logic                            effective_ram_patch_we;
+  logic [255:0]                    effective_ram_patch_wdata;
+
+  always_comb begin
+    patch_mem_req_rdy = 1'b0;
+    ram_restore_rdy   = 1'b0;
+
+    if (ram_restore_val) begin
+      // Git rollback physically restores previous weight in GDDR7 RAM
+      effective_ram_patch_val   = 1'b1;
+      effective_ram_patch_addr  = ram_restore_addr;
+      effective_ram_patch_we    = 1'b1;
+      effective_ram_patch_wdata = {8{ram_restore_weight}};
+      ram_restore_rdy           = effective_ram_patch_rdy;
+    end else begin
+      // Live patch mutates GDDR7 RAM in place
+      effective_ram_patch_val   = patch_mem_req_val;
+      effective_ram_patch_addr  = patch_mem_req_addr;
+      effective_ram_patch_we    = patch_mem_req_we;
+      effective_ram_patch_wdata = patch_mem_req_wdata;
+      patch_mem_req_rdy         = effective_ram_patch_rdy;
+    end
+  end
+
   // Weight Location Telemetry
   weight_location_pkt_t            cluster_weight_pkt [NUM_COMPUTE_CLUSTERS-1:0];
   logic [NUM_COMPUTE_CLUSTERS-1:0] cluster_weight_val;
@@ -418,6 +452,10 @@ module asic_top
     .cmd_rollback_i        (dolt_cmd_rollback_i),
     .cmd_rollback_hash_i   (dolt_cmd_rollback_hash_i),
     .cmd_branch_name_i     (dolt_cmd_branch_name_i),
+    .ram_restore_val_o     (ram_restore_val),
+    .ram_restore_rdy_i     (ram_restore_rdy),
+    .ram_restore_addr_o    (ram_restore_addr),
+    .ram_restore_weight_o  (ram_restore_weight),
     .current_head_commit_o (dolt_current_commit_o),
     .active_commit_count_o (dolt_commit_count_o),
     .rollback_active_o     ()
@@ -524,11 +562,11 @@ module asic_top
     .nvme_dma_wdata_i     (nvme_dma_wdata),
     .nvme_dma_resp_val_o  (nvme_dma_resp_val),
     .nvme_dma_resp_rdata_o(nvme_dma_rdata),
-    .patch_req_val_i      (patch_mem_req_val),
-    .patch_req_rdy_o      (patch_mem_req_rdy),
-    .patch_req_addr_i     (patch_mem_req_addr),
-    .patch_req_we_i       (patch_mem_req_we),
-    .patch_req_wdata_i    (patch_mem_req_wdata),
+    .patch_req_val_i      (effective_ram_patch_val),
+    .patch_req_rdy_o      (effective_ram_patch_rdy),
+    .patch_req_addr_i     (effective_ram_patch_addr),
+    .patch_req_we_i       (effective_ram_patch_we),
+    .patch_req_wdata_i    (effective_ram_patch_wdata),
     .tx_pam3_symbols_o    (tx_pam3_symbols_o),
     .tx_ck_p_o            (tx_ck_p_o),
     .tx_ck_n_o            (tx_ck_n_o),

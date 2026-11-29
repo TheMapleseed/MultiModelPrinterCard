@@ -36,7 +36,27 @@ This system architecture supports a dual-card or multi-node configuration where:
 
 ---
 
-## 2. Top High-Bandwidth Inter-Card Bridge (X-Bridge)
+## 2. In-RAM Patch Execution & Git-Style System Tracking
+
+### A. In-Place Physical GDDR7 RAM Surgery
+- **Direct RAM Mutation**: Incoming weight patches are written directly into Card A's **32GB GDDR7 RAM** via the high-priority Port 4 of the multi-port memory controller.
+- **Zero Pipeline Stall**: The live compute clusters read updated weights directly from physical GDDR7 RAM on the very next cycle or memory burst with zero inference pauses.
+
+### B. Dolt Git-Style Merkle/Prolly Tree Tracking
+- Every modification to GDDR7 RAM triggers an atomic delta registration:
+  $$\Delta = \{t, \text{physical\_addr}, \text{tensor\_id}, \text{layer\_id}, \text{coord}, W_{\text{old}}, W_{\text{new}}\}$$
+- The hardware content hasher computes a 128-bit Merkle node hash:
+  $$H_{\text{node}} = \text{Hash}(\Delta)$$
+- Delta nodes are accumulated into immutable Git commits with parent commit hashes, branch pointers (`main`, `meta_synth_v01`), and timestamps.
+- Before RAM write confirmation, the differential is appended to the on-board **M.2 NVMe Gen5 SSD Write-Ahead Log (WAL)**.
+
+### C. Physical In-RAM Git Rollback & Revert
+- A Git rollback command (`git rollback <commit_hash>`) does not merely adjust software pointers.
+- The `dolt_merkle_tree_engine` reads the reverse delta log and **physically overwrites the GDDR7 RAM** with the pre-patch weight values ($W_{\text{old}}$) in **1 clock cycle**, physically reverting the active neural network in memory!
+
+---
+
+## 3. Top High-Bandwidth Inter-Card Bridge (X-Bridge)
 
 - **Physical Top Connector**: Dedicated top-edge PCB bridge linking two adjacent accelerator cards in a server chassis (similar to NVLink / Infinity Fabric bridges).
 - **Bandwidth**: 512-bit differential bus operating at 1.25 GHz, providing **~200 GB/s bidirectional throughput**.
@@ -45,19 +65,6 @@ This system architecture supports a dual-card or multi-node configuration where:
   - `Type 1 (Patch)`: Transmits atomic weight patch commands from Card B into Card A:
     $$\text{Patch} = \{t, \text{tensor\_id}, \text{layer\_id}, \text{row}, \text{col}, \text{Addr}_{\text{GDDR7}}, W_{\text{new}}, W_{\text{verify}}, \text{Commit}_{\text{Dolt}}\}$$
   - `Type 2 (Genlock Sync)`: Propagates cycle-accurate sync pulses so both cards operate under identical lockstep timing without phase drift.
-
----
-
-## 3. Non-Intrusive Live Model Surgery Engine
-
-To allow Card B (or the network/APU) to edit weights while Card A is executing without causing pipeline stalls, race conditions, or memory corruption:
-- **Lockstep Epoch-Edge Synchronization**:
-  - The `live_model_patch_engine` latches incoming weight modifications.
-  - When the lockstep cycle timer hits an epoch boundary (`epoch_sync_edge`), the engine issues an atomic write to Card A's multi-port GDDR7 controller.
-  - The inference engine immediately uses the new weight values on the subsequent cycle with **zero pipeline flush or restart overhead**.
-- **Automated Dolt & WAL Logging**:
-  - Every patch applied live by the external writer is immediately logged to Card A's on-board **M.2 NVMe Gen5 SSD** Write-Ahead Log.
-  - The differential is committed into Card A's **Dolt Git Merkle tree**, recording the commit hash, branch name (`meta_synth_v01`), and timestamp for instantaneous rollback capability.
 
 ---
 
